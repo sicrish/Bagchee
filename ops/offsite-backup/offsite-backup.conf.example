@@ -1,0 +1,12 @@
+# Copy to /opt/bagchee/offsite-backup.conf on the server, then: chmod 600
+# No secrets live here: the R2 keys are in /root/.config/rclone/rclone.conf.
+
+# Fingerprint of the backup PUBLIC key (gpg --list-keys --fingerprint).
+GPG_RECIPIENT=REPLACE_WITH_40_CHAR_FINGERPRINT
+
+# rclone remote:bucket
+RCLONE_REMOTE=r2:bagchee-backups
+
+# Optional dead-man's-switch URL (e.g. a healthchecks.io check). The script pings
+# it on start/success/fail; the service alerts if no success arrives for a day.
+HC_URL=
