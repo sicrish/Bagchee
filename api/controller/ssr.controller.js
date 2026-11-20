@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 import fs from 'fs';
 import prisma from '../lib/prisma.js';
+import { BoundedCache } from '../lib/boundedCache.js';
 
 // Path to the deployed CRA build's index.html (overridable for other environments).
 const INDEX_HTML_PATH = process.env.SSR_INDEX_HTML || '/var/www/html/bagchee-react/index.html';
@@ -145,8 +146,11 @@ export function injectBookMeta(html, p, slug = '') {
 }
 
 // Small in-memory cache of rendered HTML per bagcheeId to absorb crawler bursts.
-const _renderCache = new Map();
+// Bounded: crawlers walk all ~130k books, so an unbounded Map kept every page
+// forever and ran the API out of memory. 2000 covers well over a minute of
+// peak crawl at the 60s TTL.
 const RENDER_TTL_MS = 60 * 1000;
+const _renderCache = new BoundedCache({ max: 2000, ttlMs: RENDER_TTL_MS });
 
 export async function renderBookMeta(req, res) {
     let html;
@@ -161,10 +165,8 @@ export async function renderBookMeta(req, res) {
         const bagcheeId = String(req.params.bagcheeId || '').trim();
         const key = bagcheeId.toLowerCase();
 
-        const hit = _renderCache.get(key);
-        if (hit && (Date.now() - hit.t) < RENDER_TTL_MS) {
-            return res.type('html').send(hit.html);
-        }
+        const cachedHtml = _renderCache.get(key);
+        if (cachedHtml) return res.type('html').send(cachedHtml);
 
         const product = await prisma.product.findFirst({
             where: { bagcheeId: { equals: bagcheeId, mode: 'insensitive' } },
@@ -179,7 +181,7 @@ export async function renderBookMeta(req, res) {
         });
 
         const out = injectBookMeta(html, product, req.params.slug);
-        if (product) _renderCache.set(key, { t: Date.now(), html: out });
+        if (product) _renderCache.set(key, out);
         return res.type('html').send(out);
     } catch {
         // Any failure → serve the plain SPA shell so the page never breaks.
@@ -248,7 +250,8 @@ export function injectPageMeta(html, meta, path = '') {
     return out;
 }
 
-const _pageCache = new Map();
+// Keyed by the caller-controlled ?path=, so it must be bounded.
+const _pageCache = new BoundedCache({ max: 500, ttlMs: RENDER_TTL_MS });
 
 export async function renderPageMeta(req, res) {
     let html;
@@ -262,17 +265,15 @@ export async function renderPageMeta(req, res) {
         if (!path.startsWith('/')) path = `/${path}`;
         const key = path.toLowerCase();
 
-        const hit = _pageCache.get(key);
-        if (hit && (Date.now() - hit.t) < RENDER_TTL_MS) {
-            return res.type('html').send(hit.html);
-        }
+        const cachedHtml = _pageCache.get(key);
+        if (cachedHtml) return res.type('html').send(cachedHtml);
 
         const meta = await prisma.metaTag.findFirst({
             where: { pageUrl: { equals: path, mode: 'insensitive' } },
         });
 
         const out = injectPageMeta(html, meta, path);
-        _pageCache.set(key, { t: Date.now(), html: out });
+        _pageCache.set(key, out);
         return res.type('html').send(out);
     } catch {
         return res.type('html').send(html);
@@ -364,7 +365,7 @@ export function injectCategoryMeta(html, cat, urlSlug = '') {
     return out.replace(/<\/head>/i, `${tags}</head>`);
 }
 
-const _categoryCache = new Map();
+const _categoryCache = new BoundedCache({ max: 500, ttlMs: RENDER_TTL_MS });
 
 export async function renderCategoryMeta(req, res) {
     let html;
@@ -376,10 +377,8 @@ export async function renderCategoryMeta(req, res) {
     try {
         const rawSlug = String(req.params.slug || '').trim().toLowerCase();
 
-        const hit = _categoryCache.get(rawSlug);
-        if (hit && (Date.now() - hit.t) < RENDER_TTL_MS) {
-            return res.type('html').send(hit.html);
-        }
+        const cachedHtml = _categoryCache.get(rawSlug);
+        if (cachedHtml) return res.type('html').send(cachedHtml);
 
         // ~225 rows — fetch all active categories and match in JS, mirroring the
         // client's slug/title matching exactly (slug equal, path-like slug ending
@@ -404,7 +403,7 @@ export async function renderCategoryMeta(req, res) {
         const out = injectCategoryMeta(html, cat, req.params.slug);
         // Cache only on a match — the slug is caller-controlled, so caching misses
         // would let garbage /books/<junk> URLs grow the map without bound.
-        if (cat) _categoryCache.set(rawSlug, { t: Date.now(), html: out });
+        if (cat) _categoryCache.set(rawSlug, out);
         return res.type('html').send(out);
     } catch {
         return res.type('html').send(html);

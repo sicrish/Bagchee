@@ -4,18 +4,22 @@
  *   const result = await cache.get('key', ttlMs, () => expensiveQuery());
  *   cache.invalidate('key');        // single key
  *   cache.invalidatePrefix('filter'); // all keys starting with prefix
+ *
+ * Bounded (LRU + expiry sweep): keys include per-book ids and caller-controlled
+ * strings (search keywords), so an unbounded Map grew until the API ran out of
+ * memory. 5000 entries keeps every hot key while capping memory.
  */
+import { BoundedCache } from './boundedCache.js';
 
-const store = new Map();
+const store = new BoundedCache({ max: 5000 });
 
 export const cache = {
     async get(key, ttlMs, fetcher) {
+        // Values are wrapped so a cached `undefined`/`null` still counts as a hit.
         const entry = store.get(key);
-        if (entry && Date.now() < entry.expiresAt) {
-            return entry.data;
-        }
+        if (entry) return entry.data;
         const data = await fetcher();
-        store.set(key, { data, expiresAt: Date.now() + ttlMs });
+        store.set(key, { data }, ttlMs);
         return data;
     },
 
@@ -24,8 +28,6 @@ export const cache = {
     },
 
     invalidatePrefix(prefix) {
-        for (const key of store.keys()) {
-            if (key.startsWith(prefix)) store.delete(key);
-        }
+        store.deleteByPrefix(prefix);
     },
 };

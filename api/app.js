@@ -333,7 +333,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 // Server Listen
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT} [${process.env.NODE_ENV || 'development'}]`);
 
     // Check for scheduled emails every 60 seconds
@@ -399,5 +399,12 @@ app.listen(PORT, () => {
     setInterval(() => autoCompleteShippedOrders().catch(() => {}), 60 * 60 * 1000);
     autoCompleteShippedOrders().catch(() => {});
 });
+
+// Apache keeps pooled keep-alive connections to this server. Node's default 5s
+// idle timeout let Node close a connection just as Apache reused it, and any
+// event-loop pause made many close at once -> bursts of 502 (AH01102). Keep
+// idle connections well past that; headersTimeout must exceed keepAliveTimeout.
+server.keepAliveTimeout = 65 * 1000;
+server.headersTimeout = 66 * 1000;
 
 export default app;
